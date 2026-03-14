@@ -595,11 +595,13 @@ That's way too untargeted research. The research needs to help you solve a speci
 ```
 
 > [!NOTE]
-> Claude Code might be over-eager and add components that you did not ask for. Ask it to clarify the rationale and the source of the change.
+> Your AI agent may be over-eager and add components that you did not ask for. Ask it
+> to clarify the rationale and the source of the change.
 
-### **STEP 5:** Have Claude Code validate the plan
+### **STEP 5:** Have your AI agent validate the plan
 
-With the plan in place, you should have Claude Code run through it to make sure that there are no missing pieces. You can use a prompt like this:
+With the plan in place, you should have your AI agent run through it to make sure
+that there are no missing pieces. You can use a prompt like this:
 
 ```text
 Now I want you to go and audit the implementation plan and the implementation detail files.
@@ -609,12 +611,23 @@ when I look at the core implementation, it would be useful to reference the appr
 details where it can find the information as it walks through each step in the core implementation or in the refinement.
 ```
 
-This helps refine the implementation plan and helps you avoid potential blind spots that Claude Code missed in its planning cycle. Once the initial refinement pass is complete, ask Claude Code to go through the checklist once more before you can get to the implementation.
+This helps refine the implementation plan and helps you avoid potential blind spots
+that the agent missed in its planning cycle. Once the initial refinement pass is
+complete, ask the agent to go through the checklist once more before you can get to
+the implementation.
 
-You can also ask Claude Code (if you have the [GitHub CLI](https://docs.github.com/en/github-cli/github-cli) installed) to go ahead and create a pull request from your current branch to `main` with a detailed description, to make sure that the effort is properly tracked.
+You can also ask your AI agent (if you have the
+[GitHub CLI](https://docs.github.com/en/github-cli/github-cli) installed) to go
+ahead and create a pull request from your current branch to `main` with a detailed
+description, to make sure that the effort is properly tracked.
 
 > [!NOTE]
-> Before you have the agent implement it, it's also worth prompting Claude Code to cross-check the details to see if there are any over-engineered pieces (remember - it can be over-eager). If over-engineered components or decisions exist, you can ask Claude Code to resolve them. Ensure that Claude Code follows the [constitution](base/memory/constitution.md) as the foundational piece that it must adhere to when establishing the plan.
+> Before you have the agent implement it, it's also worth prompting it to cross-check
+> the details to see if there are any over-engineered pieces (remember: it can be
+> over-eager). If over-engineered components or decisions exist, ask it to resolve
+> them. Ensure that the agent follows the
+> [constitution](.specify/memory/constitution.md) as the foundational piece it must
+> adhere to when establishing the plan.
 
 ### **STEP 6:** Generate task breakdown with /speckit.tasks
 
