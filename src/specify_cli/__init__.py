@@ -726,56 +726,27 @@ def download_template_from_github(ai_assistant: str, download_dir: Path, *, scri
     if client is None:
         client = httpx.Client(verify=ssl_context)
 
-    if verbose:
-        console.print("[cyan]Fetching latest release information...[/cyan]")
-    api_url = f"https://api.github.com/repos/{repo_owner}/{repo_name}/releases/latest"
+    filename = f"spec-kit-template-{ai_assistant}-{script_type}.zip"
 
-    try:
-        response = client.get(
-            api_url,
-            timeout=30,
-            follow_redirects=True,
-            headers=_github_auth_headers(github_token),
-        )
-        status = response.status_code
-        if status != 200:
-            # Format detailed error message with rate-limit info
-            error_msg = _format_rate_limit_error(status, response.headers, api_url)
-            if debug:
-                error_msg += f"\n\n[dim]Response body (truncated 500):[/dim]\n{response.text[:500]}"
-            raise RuntimeError(error_msg)
-        try:
-            release_data = response.json()
-        except ValueError as je:
-            raise RuntimeError(f"Failed to parse release JSON: {je}\nRaw (truncated 400): {response.text[:400]}")
-    except Exception as e:
-        console.print("[red]Error fetching release information[/red]")
-        console.print(Panel(str(e), title="Fetch Error", border_style="red"))
-        raise typer.Exit(1)
+    # Do not query /releases/latest; prefer the currently installed CLI version
+    # so init stays deterministic and avoids release-metadata lookups.
+    speckit_version = get_speckit_version()
+    release_tag = ""
+    if speckit_version and speckit_version != "unknown":
+        release_tag = speckit_version if speckit_version.startswith("v") else f"v{speckit_version}"
 
-    assets = release_data.get("assets", [])
-    pattern = f"spec-kit-template-{ai_assistant}-{script_type}"
-    matching_assets = [
-        asset for asset in assets
-        if pattern in asset["name"] and asset["name"].endswith(".zip")
-    ]
+    if release_tag:
+        download_url = f"https://github.com/{repo_owner}/{repo_name}/releases/download/{release_tag}/{filename}"
+    else:
+        # Fallback keeps behavior functional without metadata API checks.
+        release_tag = "latest"
+        download_url = f"https://github.com/{repo_owner}/{repo_name}/releases/latest/download/{filename}"
 
-    asset = matching_assets[0] if matching_assets else None
-
-    if asset is None:
-        console.print(f"[red]No matching release asset found[/red] for [bold]{ai_assistant}[/bold] (expected pattern: [bold]{pattern}[/bold])")
-        asset_names = [a.get('name', '?') for a in assets]
-        console.print(Panel("\n".join(asset_names) or "(no assets)", title="Available Assets", border_style="yellow"))
-        raise typer.Exit(1)
-
-    download_url = asset["browser_download_url"]
-    filename = asset["name"]
-    file_size = asset["size"]
+    file_size = 0
 
     if verbose:
         console.print(f"[cyan]Found template:[/cyan] {filename}")
-        console.print(f"[cyan]Size:[/cyan] {file_size:,} bytes")
-        console.print(f"[cyan]Release:[/cyan] {release_data['tag_name']}")
+        console.print(f"[cyan]Release:[/cyan] {release_tag}")
 
     zip_path = download_dir / filename
     if verbose:
@@ -796,6 +767,7 @@ def download_template_from_github(ai_assistant: str, download_dir: Path, *, scri
                     error_msg += f"\n\n[dim]Response body (truncated 400):[/dim]\n{response.text[:400]}"
                 raise RuntimeError(error_msg)
             total_size = int(response.headers.get('content-length', 0))
+            file_size = total_size
             with open(zip_path, 'wb') as f:
                 if total_size == 0:
                     for chunk in response.iter_bytes(chunk_size=8192):
@@ -826,143 +798,136 @@ def download_template_from_github(ai_assistant: str, download_dir: Path, *, scri
         raise typer.Exit(1)
     if verbose:
         console.print(f"Downloaded: {filename}")
+
+    if file_size <= 0 and zip_path.exists():
+        file_size = zip_path.stat().st_size
+
     metadata = {
         "filename": filename,
         "size": file_size,
-        "release": release_data["tag_name"],
+        "release": release_tag,
         "asset_url": download_url
     }
     return zip_path, metadata
 
 def download_and_extract_template(project_path: Path, ai_assistant: str, script_type: str, is_current_dir: bool = False, *, verbose: bool = True, tracker: StepTracker | None = None, client: httpx.Client = None, debug: bool = False, github_token: str = None) -> Path:
-    """Download the latest release and extract it to create a new project.
-    Returns project_path. Uses tracker if provided (with keys: fetch, download, extract, cleanup)
+    """Initialize project template from local repository assets (no GitHub dependency).
+
+    Returns project_path. Uses tracker if provided (with keys: fetch, download, extract, cleanup).
     """
-    current_dir = Path.cwd()
+
+    def _find_asset_root() -> Path | None:
+        candidates = [
+            Path(__file__).resolve().parent.parent.parent,  # repo root when running from source
+            Path.cwd(),
+        ]
+        for candidate in candidates:
+            if (candidate / "templates").is_dir() and (candidate / "scripts").is_dir():
+                return candidate
+        return None
+
+    def _merge_copy_dir(src_dir: Path, dst_dir: Path) -> None:
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for src_file in src_dir.rglob("*"):
+            if not src_file.is_file():
+                continue
+            rel_path = src_file.relative_to(src_dir)
+            dst_file = dst_dir / rel_path
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            if dst_file.name == "settings.json" and dst_file.parent.name == ".vscode":
+                handle_vscode_settings(src_file, dst_file, rel_path, verbose and tracker is None, tracker)
+            else:
+                shutil.copy2(src_file, dst_file)
 
     if tracker:
-        tracker.start("fetch", "contacting GitHub API")
-    try:
-        zip_path, meta = download_template_from_github(
-            ai_assistant,
-            current_dir,
-            script_type=script_type,
-            verbose=verbose and tracker is None,
-            show_progress=(tracker is None),
-            client=client,
-            debug=debug,
-            github_token=github_token
-        )
+        tracker.start("fetch", "locating local template assets")
+
+    asset_root = _find_asset_root()
+    if asset_root is None:
+        message = "Local template assets not found (expected templates/ and scripts/ directories)."
         if tracker:
-            tracker.complete("fetch", f"release {meta['release']} ({meta['size']:,} bytes)")
-            tracker.add("download", "Download template")
-            tracker.complete("download", meta['filename'])
-    except Exception as e:
-        if tracker:
-            tracker.error("fetch", str(e))
+            tracker.error("fetch", message)
         else:
-            if verbose:
-                console.print(f"[red]Error downloading template:[/red] {e}")
-        raise
+            console.print(f"[red]Error:[/red] {message}")
+        raise typer.Exit(1)
 
     if tracker:
-        tracker.add("extract", "Extract template")
+        tracker.complete("fetch", str(asset_root))
+        tracker.add("download", "Prepare local assets")
+        tracker.complete("download", "local template source")
+
+    if tracker:
+        tracker.add("extract", "Copy template files")
         tracker.start("extract")
     elif verbose:
-        console.print("Extracting template...")
+        console.print("Copying local template files...")
 
     try:
         if not is_current_dir:
             project_path.mkdir(parents=True)
 
-        with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-            zip_contents = zip_ref.namelist()
-            if tracker:
-                tracker.start("zip-list")
-                tracker.complete("zip-list", f"{len(zip_contents)} entries")
-            elif verbose:
-                console.print(f"[cyan]ZIP contains {len(zip_contents)} items[/cyan]")
+        templates_src = asset_root / "templates"
+        scripts_src = asset_root / "scripts"
+        commands_src = templates_src / "commands"
 
-            if is_current_dir:
-                with tempfile.TemporaryDirectory() as temp_dir:
-                    temp_path = Path(temp_dir)
-                    zip_ref.extractall(temp_path)
+        # Copy .specify templates (excluding commands, which are agent-generated below)
+        spec_templates_dst = project_path / ".specify" / "templates"
+        spec_templates_dst.mkdir(parents=True, exist_ok=True)
+        copied_template_count = 0
+        for item in templates_src.iterdir():
+            if item.name == "commands":
+                continue
+            if item.is_file():
+                if item.name == "vscode-settings.json":
+                    vs_dst = project_path / ".vscode" / "settings.json"
+                    vs_dst.parent.mkdir(parents=True, exist_ok=True)
+                    handle_vscode_settings(item, vs_dst, Path(".vscode/settings.json"), verbose and tracker is None, tracker)
+                else:
+                    shutil.copy2(item, spec_templates_dst / item.name)
+                copied_template_count += 1
 
-                    extracted_items = list(temp_path.iterdir())
-                    if tracker:
-                        tracker.start("extracted-summary")
-                        tracker.complete("extracted-summary", f"temp {len(extracted_items)} items")
-                    elif verbose:
-                        console.print(f"[cyan]Extracted {len(extracted_items)} items to temp location[/cyan]")
+        # Copy scripts into .specify/scripts
+        scripts_dst = project_path / ".specify" / "scripts"
+        _merge_copy_dir(scripts_src, scripts_dst)
 
-                    source_dir = temp_path
-                    if len(extracted_items) == 1 and extracted_items[0].is_dir():
-                        source_dir = extracted_items[0]
-                        if tracker:
-                            tracker.add("flatten", "Flatten nested directory")
-                            tracker.complete("flatten")
-                        elif verbose:
-                            console.print("[cyan]Found nested directory structure[/cyan]")
+        # Generate agent command files from templates/commands
+        if ai_assistant == "generic":
+            generic_commands_dir = project_path / ".speckit" / "commands"
+            generic_commands_dir.mkdir(parents=True, exist_ok=True)
+            for command_file in sorted(commands_src.glob("*.md")):
+                dest_name = f"speckit.{command_file.stem}.md"
+                shutil.copy2(command_file, generic_commands_dir / dest_name)
+        else:
+            from .agents import CommandRegistrar
 
-                    for item in source_dir.iterdir():
-                        dest_path = project_path / item.name
-                        if item.is_dir():
-                            if dest_path.exists():
-                                if verbose and not tracker:
-                                    console.print(f"[yellow]Merging directory:[/yellow] {item.name}")
-                                for sub_item in item.rglob('*'):
-                                    if sub_item.is_file():
-                                        rel_path = sub_item.relative_to(item)
-                                        dest_file = dest_path / rel_path
-                                        dest_file.parent.mkdir(parents=True, exist_ok=True)
-                                        # Special handling for .vscode/settings.json - merge instead of overwrite
-                                        if dest_file.name == "settings.json" and dest_file.parent.name == ".vscode":
-                                            handle_vscode_settings(sub_item, dest_file, rel_path, verbose, tracker)
-                                        else:
-                                            shutil.copy2(sub_item, dest_file)
-                            else:
-                                shutil.copytree(item, dest_path)
-                        else:
-                            if dest_path.exists() and verbose and not tracker:
-                                console.print(f"[yellow]Overwriting file:[/yellow] {item.name}")
-                            shutil.copy2(item, dest_path)
-                    if verbose and not tracker:
-                        console.print("[cyan]Template files merged into current directory[/cyan]")
-            else:
-                zip_ref.extractall(project_path)
+            registrar_agent = "cursor" if ai_assistant == "cursor-agent" else ai_assistant
+            commands = [
+                {"name": f"speckit.{command_file.stem}", "file": command_file.name}
+                for command_file in sorted(commands_src.glob("*.md"))
+            ]
+            registrar = CommandRegistrar()
+            registrar.register_commands(
+                registrar_agent,
+                commands,
+                "spec-kit",
+                commands_src,
+                project_path,
+            )
 
-                extracted_items = list(project_path.iterdir())
-                if tracker:
-                    tracker.start("extracted-summary")
-                    tracker.complete("extracted-summary", f"{len(extracted_items)} top-level items")
-                elif verbose:
-                    console.print(f"[cyan]Extracted {len(extracted_items)} items to {project_path}:[/cyan]")
-                    for item in extracted_items:
-                        console.print(f"  - {item.name} ({'dir' if item.is_dir() else 'file'})")
-
-                if len(extracted_items) == 1 and extracted_items[0].is_dir():
-                    nested_dir = extracted_items[0]
-                    temp_move_dir = project_path.parent / f"{project_path.name}_temp"
-
-                    shutil.move(str(nested_dir), str(temp_move_dir))
-
-                    project_path.rmdir()
-
-                    shutil.move(str(temp_move_dir), str(project_path))
-                    if tracker:
-                        tracker.add("flatten", "Flatten nested directory")
-                        tracker.complete("flatten")
-                    elif verbose:
-                        console.print("[cyan]Flattened nested directory structure[/cyan]")
+        if tracker:
+            tracker.start("zip-list")
+            tracker.complete("zip-list", f"{copied_template_count} templates + local scripts")
+            tracker.start("extracted-summary")
+            tracker.complete("extracted-summary", "local template materialized")
 
     except Exception as e:
         if tracker:
             tracker.error("extract", str(e))
         else:
             if verbose:
-                console.print(f"[red]Error extracting template:[/red] {e}")
+                console.print(f"[red]Error preparing local template:[/red] {e}")
                 if debug:
-                    console.print(Panel(str(e), title="Extraction Error", border_style="red"))
+                    console.print(Panel(str(e), title="Local Template Error", border_style="red"))
 
         if not is_current_dir and project_path.exists():
             shutil.rmtree(project_path)
@@ -972,14 +937,8 @@ def download_and_extract_template(project_path: Path, ai_assistant: str, script_
             tracker.complete("extract")
     finally:
         if tracker:
-            tracker.add("cleanup", "Remove temporary archive")
-
-        if zip_path.exists():
-            zip_path.unlink()
-            if tracker:
-                tracker.complete("cleanup")
-            elif verbose:
-                console.print(f"Cleaned up: {zip_path.name}")
+            tracker.add("cleanup", "Cleanup")
+            tracker.complete("cleanup", "no temporary artifacts")
 
     return project_path
 
@@ -1326,9 +1285,9 @@ def init(
     no_git: bool = typer.Option(False, "--no-git", help="Skip git repository initialization"),
     here: bool = typer.Option(False, "--here", help="Initialize project in the current directory instead of creating a new one"),
     force: bool = typer.Option(False, "--force", help="Force merge/overwrite when using --here (skip confirmation)"),
-    skip_tls: bool = typer.Option(False, "--skip-tls", help="Skip SSL/TLS verification (not recommended)"),
+    skip_tls: bool = typer.Option(False, "--skip-tls", help="Deprecated compatibility flag (no-op; init uses local assets)"),
     debug: bool = typer.Option(False, "--debug", help="Show verbose diagnostic output for network and extraction failures"),
-    github_token: str = typer.Option(None, "--github-token", help="GitHub token to use for API requests (or set GH_TOKEN or GITHUB_TOKEN environment variable)"),
+    github_token: str = typer.Option(None, "--github-token", help="Deprecated compatibility flag (no-op; init uses local assets)"),
     ai_skills: bool = typer.Option(False, "--ai-skills", help="Install Prompt.MD templates as agent skills (requires --ai)"),
     preset: str = typer.Option(None, "--preset", help="Install a preset during initialization (by preset ID)"),
 ):
@@ -1338,7 +1297,7 @@ def init(
     This command will:
     1. Check that required tools are installed (git is optional)
     2. Let you choose your AI assistant
-    3. Download the appropriate template from GitHub
+    3. Materialize the appropriate template from local bundled assets
     4. Extract the template to a new project directory or current directory
     5. Initialize a fresh git repository (if not --no-git and no existing repo)
     6. Optionally set up AI assistant commands
@@ -1535,10 +1494,10 @@ def init(
     tracker.add("script-select", "Select script type")
     tracker.complete("script-select", selected_script)
     for key, label in [
-        ("fetch", "Fetch latest release"),
-        ("download", "Download template"),
-        ("extract", "Extract template"),
-        ("zip-list", "Archive contents"),
+        ("fetch", "Resolve template asset"),
+        ("download", "Prepare local assets"),
+        ("extract", "Copy template files"),
+        ("zip-list", "Template contents"),
         ("extracted-summary", "Extraction summary"),
         ("chmod", "Ensure scripts executable"),
         ("constitution", "Constitution setup"),
@@ -1559,11 +1518,7 @@ def init(
     with Live(tracker.render(), console=console, refresh_per_second=8, transient=True) as live:
         tracker.attach_refresh(lambda: live.update(tracker.render()))
         try:
-            verify = not skip_tls
-            local_ssl_context = ssl_context if verify else False
-            local_client = httpx.Client(verify=local_ssl_context)
-
-            download_and_extract_template(project_path, selected_ai, selected_script, here, verbose=False, tracker=tracker, client=local_client, debug=debug, github_token=github_token)
+            download_and_extract_template(project_path, selected_ai, selected_script, here, verbose=False, tracker=tracker, debug=debug)
 
             # For generic agent, rename placeholder directory to user-specified path
             if selected_ai == "generic" and ai_commands_dir:
