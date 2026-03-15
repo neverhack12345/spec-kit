@@ -1363,7 +1363,7 @@ def init(
     ai_commands_dir: str = typer.Option(None, "--ai-commands-dir", help="Directory for agent command files (required with --ai generic, e.g. .myagent/commands/)"),
     script_type: str = typer.Option(None, "--script", help="Script type to use: sh or ps"),
     ignore_agent_tools: bool = typer.Option(False, "--ignore-agent-tools", help="Skip checks for AI agent tools like Claude Code"),
-    no_git: bool = typer.Option(False, "--no-git", help="Skip git repository initialization"),
+    no_git: bool = typer.Option(True, "--no-git/--git", help="Skip git repository initialization (default: --no-git)"),
     here: bool = typer.Option(False, "--here", help="Initialize project in the current directory instead of creating a new one"),
     force: bool = typer.Option(False, "--force", help="Force merge/overwrite when using --here (skip confirmation)"),
     skip_tls: bool = typer.Option(False, "--skip-tls", help="Deprecated compatibility flag (no-op; init uses local assets)"),
@@ -1380,13 +1380,14 @@ def init(
     2. Let you choose your AI assistant
     3. Materialize the appropriate template from local bundled assets
     4. Extract the template to a new project directory or current directory
-    5. Initialize a fresh git repository (if not --no-git and no existing repo)
+    5. Initialize a fresh git repository (only with --git and no existing repo)
     6. Optionally set up AI assistant commands
     
     Examples:
         specify init my-project
         specify init my-project --ai claude
-        specify init my-project --ai copilot --no-git
+        specify init my-project --ai copilot          # defaults to --no-git
+        specify init my-project --ai copilot --git    # opt in to git initialization
         specify init --ignore-agent-tools my-project
         specify init . --ai claude         # Initialize in current directory
         specify init .                     # Initialize in current directory (interactive AI selection)
@@ -1655,7 +1656,7 @@ def init(
                 else:
                     tracker.skip("git", "git not available")
             else:
-                tracker.skip("git", "--no-git flag")
+                tracker.skip("git", "--no-git (default)")
 
             # Persist the CLI options so later operations (e.g. preset add)
             # can adapt their behaviour without re-scanning the filesystem.

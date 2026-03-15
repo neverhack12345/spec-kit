@@ -755,6 +755,64 @@ class TestCliValidation:
             assert result.exit_code == 0
             assert "Explicit command support was deprecated" not in result.output
 
+    def test_init_skips_git_by_default(self, tmp_path):
+        """Init should skip git initialization when no git flag is provided."""
+        from typer.testing import CliRunner
+
+        runner = CliRunner()
+        target = tmp_path / "default-no-git-proj"
+
+        with patch("specify_cli.download_and_extract_template"), \
+             patch("specify_cli.ensure_executable_scripts"), \
+             patch("specify_cli.ensure_constitution_from_template"), \
+             patch("specify_cli.is_git_repo", return_value=False), \
+             patch("specify_cli.init_git_repo") as mock_init_git, \
+             patch("specify_cli.shutil.which", return_value="/usr/bin/git"):
+            result = runner.invoke(
+                app,
+                [
+                    "init",
+                    str(target),
+                    "--ai",
+                    "copilot",
+                    "--script",
+                    "sh",
+                ],
+            )
+
+        assert result.exit_code == 0
+        mock_init_git.assert_not_called()
+
+    def test_init_with_git_flag_initializes_repo(self, tmp_path):
+        """Init should initialize git when --git is explicitly provided."""
+        from typer.testing import CliRunner
+
+        runner = CliRunner()
+        target = tmp_path / "with-git-proj"
+
+        with patch("specify_cli.download_and_extract_template"), \
+             patch("specify_cli.ensure_executable_scripts"), \
+             patch("specify_cli.ensure_constitution_from_template"), \
+             patch("specify_cli.is_git_repo", return_value=False), \
+             patch("specify_cli.check_tool", return_value=True), \
+             patch("specify_cli.init_git_repo", return_value=(True, None)) as mock_init_git, \
+             patch("specify_cli.shutil.which", return_value="/usr/bin/git"):
+            result = runner.invoke(
+                app,
+                [
+                    "init",
+                    str(target),
+                    "--ai",
+                    "copilot",
+                    "--script",
+                    "sh",
+                    "--git",
+                ],
+            )
+
+        assert result.exit_code == 0
+        mock_init_git.assert_called_once()
+
     def test_ai_skills_flag_appears_in_help(self):
         """--ai-skills should appear in init --help output."""
         from typer.testing import CliRunner
