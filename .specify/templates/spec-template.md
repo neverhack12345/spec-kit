@@ -90,17 +90,6 @@
 - **FR-004**: System MUST [data requirement, e.g., "persist user preferences"]
 - **FR-005**: System MUST [behavior, e.g., "log all security events"]
 
-### Constitution Alignment *(mandatory)*
-
-- **CA-001**: Specification MUST map proposed work to clear user value and
-  traceable requirements.
-- **CA-002**: User stories MUST remain independently testable, with at least one
-  MVP-capable P1 slice.
-- **CA-003**: Any unresolved ambiguity MUST be tagged as `NEEDS CLARIFICATION`
-  with the exact missing decision.
-- **CA-004**: Requirements and scope language MUST remain agent-agnostic and
-  platform-neutral unless a platform constraint is explicitly required.
-
 *Example of marking unclear requirements:*
 
 - **FR-006**: System MUST authenticate users via [NEEDS CLARIFICATION: auth method not specified - email/password, SSO, OAuth?]

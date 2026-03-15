@@ -31,16 +31,7 @@
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-- **Spec-As-Source Gate**: Plan scope maps to approved `spec.md` user stories and
-  requirements.
-- **Constitution-Governed Execution Gate**: Any constitutional exception is recorded
-  in Complexity Tracking with rationale.
-- **Test-First Gate**: Behavior-changing work includes failing-first test strategy;
-  any no-test work is explicitly justified.
-- **Incremental Delivery Gate**: User stories remain independently testable and MVP is
-  achievable through User Story 1.
-- **Agent/Platform Consistency Gate**: Guidance remains agent-agnostic and script
-  support expectations are clear for both Bash and PowerShell.
+[Gates determined based on constitution file]
 
 ## Project Structure
 

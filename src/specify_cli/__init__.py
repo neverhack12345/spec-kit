@@ -726,7 +726,7 @@ def download_template_from_github(ai_assistant: str, download_dir: Path, *, scri
     if client is None:
         client = httpx.Client(verify=ssl_context)
 
-    filename = f"spec-kit-template-{ai_assistant}-{script_type}.zip"
+    base_filename = f"spec-kit-template-{ai_assistant}-{script_type}"
 
     # Do not query /releases/latest; prefer the currently installed CLI version
     # so init stays deterministic and avoids release-metadata lookups.
@@ -735,65 +735,90 @@ def download_template_from_github(ai_assistant: str, download_dir: Path, *, scri
     if speckit_version and speckit_version != "unknown":
         release_tag = speckit_version if speckit_version.startswith("v") else f"v{speckit_version}"
 
-    if release_tag:
-        download_url = f"https://github.com/{repo_owner}/{repo_name}/releases/download/{release_tag}/{filename}"
-    else:
+    if not release_tag:
         # Fallback keeps behavior functional without metadata API checks.
         release_tag = "latest"
-        download_url = f"https://github.com/{repo_owner}/{repo_name}/releases/latest/download/{filename}"
+
+    # Release assets are typically version-suffixed, e.g.
+    # spec-kit-template-copilot-ps-v0.3.0.zip. Keep a legacy fallback
+    # without suffix for compatibility with older package layouts.
+    if release_tag == "latest":
+        candidate_filenames = [f"{base_filename}.zip"]
+    else:
+        candidate_filenames = [f"{base_filename}-{release_tag}.zip", f"{base_filename}.zip"]
 
     file_size = 0
+    last_error = None
+    filename = candidate_filenames[0]
+    download_url = ""
 
     if verbose:
         console.print(f"[cyan]Found template:[/cyan] {filename}")
         console.print(f"[cyan]Release:[/cyan] {release_tag}")
 
-    zip_path = download_dir / filename
     if verbose:
         console.print("[cyan]Downloading template...[/cyan]")
 
-    try:
-        with client.stream(
-            "GET",
-            download_url,
-            timeout=60,
-            follow_redirects=True,
-            headers=_github_auth_headers(github_token),
-        ) as response:
-            if response.status_code != 200:
-                # Handle rate-limiting on download as well
-                error_msg = _format_rate_limit_error(response.status_code, response.headers, download_url)
-                if debug:
-                    error_msg += f"\n\n[dim]Response body (truncated 400):[/dim]\n{response.text[:400]}"
-                raise RuntimeError(error_msg)
-            total_size = int(response.headers.get('content-length', 0))
-            file_size = total_size
-            with open(zip_path, 'wb') as f:
-                if total_size == 0:
-                    for chunk in response.iter_bytes(chunk_size=8192):
-                        f.write(chunk)
-                else:
-                    if show_progress:
-                        with Progress(
-                            SpinnerColumn(),
-                            TextColumn("[progress.description]{task.description}"),
-                            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-                            console=console,
-                        ) as progress:
-                            task = progress.add_task("Downloading...", total=total_size)
-                            downloaded = 0
-                            for chunk in response.iter_bytes(chunk_size=8192):
-                                f.write(chunk)
-                                downloaded += len(chunk)
-                                progress.update(task, completed=downloaded)
-                    else:
+    for candidate in candidate_filenames:
+        if release_tag == "latest":
+            candidate_url = f"https://github.com/{repo_owner}/{repo_name}/releases/latest/download/{candidate}"
+        else:
+            candidate_url = f"https://github.com/{repo_owner}/{repo_name}/releases/download/{release_tag}/{candidate}"
+
+        zip_path = download_dir / candidate
+
+        try:
+            with client.stream(
+                "GET",
+                candidate_url,
+                timeout=60,
+                follow_redirects=True,
+                headers=_github_auth_headers(github_token),
+            ) as response:
+                if response.status_code != 200:
+                    error_msg = _format_rate_limit_error(response.status_code, response.headers, candidate_url)
+                    if debug:
+                        body_preview = response.read()[:400].decode("utf-8", errors="replace")
+                        error_msg += f"\n\n[dim]Response body (truncated 400):[/dim]\n{body_preview}"
+                    last_error = RuntimeError(error_msg)
+                    continue
+
+                total_size = int(response.headers.get('content-length', 0))
+                file_size = total_size
+                with open(zip_path, 'wb') as f:
+                    if total_size == 0:
                         for chunk in response.iter_bytes(chunk_size=8192):
                             f.write(chunk)
-    except Exception as e:
+                    else:
+                        if show_progress:
+                            with Progress(
+                                SpinnerColumn(),
+                                TextColumn("[progress.description]{task.description}"),
+                                TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+                                console=console,
+                            ) as progress:
+                                task = progress.add_task("Downloading...", total=total_size)
+                                downloaded = 0
+                                for chunk in response.iter_bytes(chunk_size=8192):
+                                    f.write(chunk)
+                                    downloaded += len(chunk)
+                                    progress.update(task, completed=downloaded)
+                        else:
+                            for chunk in response.iter_bytes(chunk_size=8192):
+                                f.write(chunk)
+
+                filename = candidate
+                download_url = candidate_url
+                break
+        except Exception as e:
+            last_error = e
+            if zip_path.exists():
+                zip_path.unlink()
+
+    if not download_url:
+        e = last_error or RuntimeError("Template download failed")
         console.print("[red]Error downloading template[/red]")
         detail = str(e)
-        if zip_path.exists():
-            zip_path.unlink()
         console.print(Panel(detail, title="Download Error", border_style="red"))
         raise typer.Exit(1)
     if verbose:
@@ -844,12 +869,68 @@ def download_and_extract_template(project_path: Path, ai_assistant: str, script_
 
     asset_root = _find_asset_root()
     if asset_root is None:
-        message = "Local template assets not found (expected templates/ and scripts/ directories)."
+        # Fallback for source installs executed outside the repository root
+        # (for example: uvx --from <local path> ...). In that case bundled
+        # template folders are not directly available, so download the
+        # version-matched release template archive instead.
         if tracker:
-            tracker.error("fetch", message)
-        else:
-            console.print(f"[red]Error:[/red] {message}")
-        raise typer.Exit(1)
+            tracker.complete("fetch", "local assets unavailable; using release template")
+            tracker.start("download", "downloading release template")
+        elif verbose:
+            console.print("[yellow]Local template assets not found; downloading release template.[/yellow]")
+
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                temp_path = Path(temp_dir)
+                zip_path, metadata = download_template_from_github(
+                    ai_assistant,
+                    temp_path,
+                    script_type=script_type,
+                    verbose=False,
+                    show_progress=not tracker,
+                    client=client,
+                    debug=debug,
+                    github_token=github_token,
+                )
+
+                if tracker:
+                    tracker.complete("download", metadata.get("filename", zip_path.name))
+                    tracker.start("extract")
+                elif verbose:
+                    console.print("[cyan]Extracting downloaded template...[/cyan]")
+
+                extract_dir = temp_path / "template"
+                extract_dir.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    members = zf.namelist()
+                    zf.extractall(extract_dir)
+
+                if not is_current_dir:
+                    project_path.mkdir(parents=True)
+
+                _merge_copy_dir(extract_dir, project_path)
+
+                if tracker:
+                    tracker.complete("extract")
+                    tracker.start("zip-list")
+                    tracker.complete("zip-list", f"{len(members)} entries")
+                    tracker.start("extracted-summary")
+                    tracker.complete("extracted-summary", f"temp {len(list(extract_dir.iterdir()))} items")
+
+            if tracker:
+                tracker.add("cleanup", "Cleanup")
+                tracker.complete("cleanup")
+
+            return project_path
+        except Exception as e:
+            if tracker:
+                tracker.error("extract", str(e))
+            else:
+                console.print(f"[red]Error preparing downloaded template:[/red] {e}")
+
+            if not is_current_dir and project_path.exists():
+                shutil.rmtree(project_path)
+            raise typer.Exit(1)
 
     if tracker:
         tracker.complete("fetch", str(asset_root))
@@ -1621,6 +1702,20 @@ def init(
                     console.print(f"[yellow]Warning:[/yellow] Failed to install preset: {preset_err}")
 
             tracker.complete("final", "project ready")
+        except typer.Exit:
+            tracker.error("final", "initialization aborted")
+            if debug:
+                _env_pairs = [
+                    ("Python", sys.version.split()[0]),
+                    ("Platform", sys.platform),
+                    ("CWD", str(Path.cwd())),
+                ]
+                _label_width = max(len(k) for k, _ in _env_pairs)
+                env_lines = [f"{k.ljust(_label_width)} → [bright_black]{v}[/bright_black]" for k, v in _env_pairs]
+                console.print(Panel("\n".join(env_lines), title="Debug Environment", border_style="magenta"))
+            if not here and project_path.exists():
+                shutil.rmtree(project_path)
+            raise
         except Exception as e:
             tracker.error("final", str(e))
             console.print(Panel(f"Initialization failed: {e}", title="Failure", border_style="red"))
